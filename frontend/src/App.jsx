@@ -60,12 +60,20 @@ function RiskBadge({ risk }) {
   return <span class={`risk-badge risk-${risk.toLowerCase()}`}><i />{label}</span>;
 }
 
-function displayMetric(value) {
-  return value == null || value === '' ? '—' : value;
-}
-
 function SectionTitle({ eyebrow, title, action }) {
   return <div class="section-title"><div><span class="eyebrow">{eyebrow}</span><h2>{title}</h2></div>{action}</div>;
+}
+
+function automaticMonitoringLabel(status) {
+  if (!status) return 'Monitoring status unavailable';
+  if (status.lastCycleStatus === 'starting') {
+    return `Automatic model assessments · every ${status?.intervalMinutes || 60} min`;
+  }
+  if (status.lastCycleStatus === 'error') return 'Model update issue · retry scheduled';
+  if (status.lastCycleStatus === 'partial') {
+    return `Model updated ${status.areasChecked}/4 locations · retry scheduled`;
+  }
+  return `Model updated ${status.areasChecked}/4 locations automatically`;
 }
 
 const rainfallSeriesColors = ['#e06446', '#9b8bd2', '#79b9d0', '#d9ae63'];
@@ -129,58 +137,12 @@ function AlertRow({ alert }) {
 
 
 function DashboardPage({ data }) {
-  const { summary, areas } = data;
-
-  const readingCount = areas.filter((area) => area.rainfallLast12HoursMm != null).length;
+  const { areas } = data;
 
   return (
     <>
-      <section class="hero-card">
-        <div class="hero-copy">
-          <div class="hero-kicker">
-            FLOOD MONITORING <span class="hero-divider" /> NAIROBI COUNTY
-          </div>
-
-          <h2>
-            Flood monitoring <em>{areas.length ? 'across' : 'awaiting setup'}</em>
-            <br />
-              {areas.length ? `${areas.length} test areas · ${readingCount} with current readings` : 'No monitored areas configured'}
-          </h2>
-
-          <p>
-              {areas.length ? 'Track site locations and compare rainfall observations across Nairobi.' : 'Configure monitoring locations to bring site conditions into this workspace.'}
-          </p>
-
-          <div class="hero-meta">
-            <span><Icon name="clock" size={15} /> Dashboard reporting period</span>
-            <span class="hero-confidence">
-              <Icon name="check" size={15} />
-              Live dashboard
-            </span>
-          </div>
-        </div>
-
-        <div class="hero-score">
-          <div class="score-ring">
-            <div>
-              <strong>{displayMetric(summary.riskIndex)}</strong>
-              <span>/ 100</span>
-            </div>
-          </div>
-
-          <span class="score-label">RISK INDEX</span>
-
-          <div class="score-status">
-            <span /> {readingCount ? `${summary.overallRiskLevel} RISK` : 'AWAITING DATA'}
-          </div>
-        </div>
-
-        <div class="hero-ornament hero-orb-one" />
-        <div class="hero-ornament hero-orb-two" />
-      </section>
-
       <section class="rainfall-overview" aria-label="Rainfall measurements by monitored area">
-        <div class="rainfall-overview-heading"><div><span class="eyebrow">FOUR-SITE SNAPSHOT</span><h2>Rainfall across your locations</h2></div><span>Weather model estimates</span></div>
+        <div class="rainfall-overview-heading"><div><span class="eyebrow">FOUR-SITE SNAPSHOT</span><h2>Rainfall across your locations</h2><p>0.0 mm means the weather model estimates no rain in that period. These are model estimates, not rain-gauge measurements.</p></div><span>Latest source update {areas.find(area => area.weatherRetrievedAt)?.weatherRetrievedAt ? new Date(areas.find(area => area.weatherRetrievedAt).weatherRetrievedAt).toLocaleString() : 'not available'}</span></div>
         <div class="stats-grid">
           {[
             { label: 'Rainfall today', field: 'rainfallTodayMm', unit: 'mm', icon: 'rain' },
@@ -204,6 +166,79 @@ function DashboardPage({ data }) {
       </section>
 
     </>
+  );
+}
+
+function HomeMapPreview({ areas, monitoringStatus, onRunModel, onExitPreview }) {
+  return (
+    <section class="home-map-preview" aria-label="Homepage design preview">
+      <div class="home-map-preview-heading">
+        <div>
+          <span class="eyebrow">NAIROBI COUNTY · FLOOD MONITORING</span>
+          <h2>Flood Mapping Tool</h2>
+          <p>Live map and current readings for your four monitored areas.</p>
+        </div>
+        <div class="home-preview-actions">
+          <span class="home-preview-badge">DESIGN PREVIEW</span>
+          <button type="button" class="outline-button" onClick={onExitPreview}>Return to current home</button>
+        </div>
+      </div>
+
+      <div class="home-map-preview-board">
+        <section class="home-preview-map-card panel">
+          <div class="home-preview-map-heading">
+            <div><span class="eyebrow">LIVE LOCATION VIEW</span><strong>Nairobi and surrounding areas</strong><span class="home-preview-monitoring-status">{automaticMonitoringLabel(monitoringStatus)}</span></div>
+            <span class="home-preview-map-count">{areas.length || 4} locations</span>
+          </div>
+          <RealRiskMap
+            areas={areas}
+            onRunModel={onRunModel}
+          />
+          <div class="home-preview-map-caption">Select a map marker for site details. OpenStreetMap tiles load live when connected.</div>
+        </section>
+
+        <aside class="home-preview-control-panel panel">
+          <div class="home-preview-sites-heading">
+            <div><span class="eyebrow">MONITORED LOCATIONS</span><h3>Four-area overview</h3></div>
+            <span>{areas.length || 4}</span>
+          </div>
+
+          <div class="home-preview-site-list">
+            {areas.map((area) => {
+              const risk = String(area.riskLevel || 'UNKNOWN').toLowerCase();
+              const rainfall = area.rainfallLast24HoursMm;
+              return (
+                <article class="home-preview-site" key={area.id || area.name}>
+                  <div class="home-preview-site-top">
+                    <div><span class={`home-preview-risk-dot risk-dot-${risk}`} /><strong>{area.name}</strong></div>
+                    <RiskBadge risk={area.riskLevel || 'UNKNOWN'} />
+                  </div>
+                  <span class="home-preview-zone">{area.zone || 'Nairobi monitored area'}</span>
+                  <div class="home-preview-reading">
+                    <span>Rainfall · last 24h</span>
+                    <strong>{rainfall == null ? '—' : `${Number(rainfall).toFixed(1)} mm`}</strong>
+                  </div>
+                  <div class="home-preview-reading">
+                    <span>Peak intensity</span>
+                    <strong>{area.rainfallIntensityMmPerHour == null ? '—' : `${Number(area.rainfallIntensityMmPerHour).toFixed(1)} mm/h`}</strong>
+                  </div>
+                  <button type="button" class="home-preview-assess" onClick={() => onRunModel(area.name)}>
+                    Assess this location <Icon name="chevron" size={15} />
+                  </button>
+                </article>
+              );
+            })}
+          </div>
+
+          <div class="home-preview-legend">
+            <span class="eyebrow">RISK KEY</span>
+            <div><i class="risk-dot-low" /> Low <i class="risk-dot-moderate" /> Moderate</div>
+            <div><i class="risk-dot-high" /> High <i class="risk-dot-critical" /> Critical</div>
+          </div>
+          <p class="home-preview-data-note">Readings are weather-model estimates. Risk levels show the latest saved model assessment.</p>
+        </aside>
+      </div>
+    </section>
   );
 }
 
@@ -256,7 +291,7 @@ function AnalyticsPage({ data }) {
   );
 }
 
-function AlertsPage({ data }) {
+function AlertsPage({ data, onNavigate }) {
   const [filter, setFilter] = useState('All alerts');
 
   const alerts = data.recentAlerts || [];
@@ -281,7 +316,7 @@ function AlertsPage({ data }) {
       </section>
 
       <div class="alert-filters">
-        {['All alerts', 'Critical', 'High', 'Moderate', 'Low'].map((item) => (
+        {['All alerts', 'Critical', 'High'].map((item) => (
           <button
             class={filter === item ? 'filter-active' : ''}
             onClick={() => setFilter(item)}
@@ -303,12 +338,8 @@ function AlertsPage({ data }) {
           ))
         ) : (
           <div class="empty-alerts">
-            <Icon name="check" size={20} />
-            <p>
-              {alerts.length
-                ? `No ${filter.toLowerCase()} alerts currently available.`
-                : 'No risk notifications are available for this period.'}
-            </p>
+            <span class="alerts-empty-mark"><Icon name="check" size={18} /></span>
+            <p>{filter === 'All alerts' ? 'No flood alerts recorded.' : `No ${filter.toLowerCase()} alerts recorded.`}</p>
           </div>
         )}
       </section>
@@ -329,7 +360,7 @@ function SettingsPage({ data, currentUser }) {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [testingSms, setTestingSms] = useState(false);
-  const [settingsSaved, setSettingsSaved] = useState(false);
+  const [savedPhoneNumber, setSavedPhoneNumber] = useState('');
 
   // Load settings belonging to the currently logged-in user.
   useEffect(() => {
@@ -353,7 +384,7 @@ function SettingsPage({ data, currentUser }) {
 
         if (!cancelled) {
           setSettings(result.settings);
-          setSettingsSaved(true);
+          setSavedPhoneNumber(result.settings.phoneNumber || '');
 }
       } catch (err) {
         if (!cancelled) {
@@ -375,7 +406,6 @@ function SettingsPage({ data, currentUser }) {
 
   // Toggle an area in the subscription list.
   function toggleArea(areaName) {
-    setSettingsSaved(false);
     setSettings((previous) => {
       const selected = previous.subscribedAreas.includes(areaName);
 
@@ -418,7 +448,7 @@ function SettingsPage({ data, currentUser }) {
       }
 
       setSettings(result.settings);
-      setSettingsSaved(true);
+      setSavedPhoneNumber(result.settings.phoneNumber || '');
       setMessage('Your notification settings have been saved.');
     } catch (err) {
       setError(err.message);
@@ -426,6 +456,11 @@ function SettingsPage({ data, currentUser }) {
       setSaving(false);
     }
   }
+
+  const hasCurrentSavedPhone = Boolean(
+    settings.phoneNumber.trim() &&
+    settings.phoneNumber.trim() === savedPhoneNumber.trim()
+  );
 
   // Send a real test SMS through Africa's Talking.
 async function testSms() {
@@ -495,7 +530,6 @@ async function testSms() {
                   placeholder="e.g. 0712345678"
                   value={settings.phoneNumber}
                   onInput={(event) => {
-                    setSettingsSaved(false);
                     setSettings((previous) => ({
                       ...previous,
                       phoneNumber: event.currentTarget.value,
@@ -529,7 +563,6 @@ async function testSms() {
                   aria-label="SMS alerts"
                   aria-checked={settings.smsEnabled}
                   onClick={() => {
-                    setSettingsSaved(false);
                     setSettings((previous) => ({
                       ...previous,
                       smsEnabled: !previous.smsEnabled,
@@ -571,13 +604,6 @@ async function testSms() {
                     onChange={() => toggleArea(area.name)}
                   />
 
-                  <div class="area-icon">
-                    <Icon
-                      name={areaIcons[area.name] || 'pin'}
-                      size={17}
-                    />
-                  </div>
-
                   <div>
                     <b>{area.name}</b>
                     <span>{area.zone}</span>
@@ -602,35 +628,26 @@ async function testSms() {
           </p>
         )}
 
-        <button
-          type="button"
-          class="settings-save-button"
-          onClick={saveSettings}
-          disabled={loading || saving}
-        >
-          {saving ? 'Saving...' : 'Save notification settings'}
-        </button>
-
-        <button
-  type="button"
-  class="outline-button settings-test-button"
-  onClick={testSms}
-  disabled={
-    loading ||
-    saving ||
-    testingSms ||
-    !settingsSaved ||
-    !settings.smsEnabled ||
-    !settings.phoneNumber.trim()
-  }
->
-  {testingSms ? 'Sending test SMS...' : 'Send Test SMS'}
-</button>
-
-<p class="settings-description">
-  Save your notification settings before sending a test message.
-  The test will be sent to your saved mobile number.
-</p>
+        <div class="settings-action-buttons">
+          <button
+            type="button"
+            class="settings-save-button"
+            onClick={saveSettings}
+            disabled={loading || saving}
+          >
+            {saving ? 'Saving...' : 'Save notification settings'}
+          </button>
+          <button
+            type="button"
+            class="settings-inline-test-button"
+            onClick={testSms}
+            disabled={loading || saving || testingSms || !hasCurrentSavedPhone}
+          >
+            {testingSms ? 'Sending…' : 'Send test SMS'}
+          </button>
+          <p class="settings-action-hint">
+          </p>
+        </div>
 
       </div>
     </>
@@ -699,6 +716,14 @@ function AuthPage({ onAuthenticated }) {
 
   return (
     <main class="auth-screen">
+      <section class="auth-showcase" aria-label="FloodWatch introduction">
+        <div class="auth-showcase-brand"><img src="/logo.png" alt="" /><span>FloodWatch<small>NAIROBI FLOOD MONITORING</small></span></div>
+        <span class="auth-showcase-kicker">COMMUNITY SAFETY · LIVE RISK INSIGHTS</span>
+        <h2>{mode === 'login' ? 'Know the risk. Stay one step ahead.' : 'A safer community starts with staying informed.'}</h2>
+        <p>Monitor flood conditions across South B, Nairobi West, Kibera and Mukuru, and get clear information when risk changes.</p>
+        <div class="auth-showcase-points"><span><i /> Weather and river conditions</span><span><i /> Area-specific risk updates</span><span><i /> Optional SMS warnings</span></div>
+        <div class="auth-showcase-footer"><span>South B</span><span>Nairobi West</span><span>Kibera</span><span>Mukuru</span></div>
+      </section>
       <section class="auth-card">
         <div class="auth-brand">
           <img class="brand-logo brand-logo-auth" src="/logo.png" alt="FloodWatch logo" />          <span>Flood<span>Watch</span></span>
@@ -799,6 +824,42 @@ const pageContent = {
   Settings: SettingsPage,
 };
 
+function AdminPortal({ user, dashboard, onLogout }) {
+  const [section, setSection] = useState('Admin Dashboard');
+  const [members, setMembers] = useState([]);
+  const [search, setSearch] = useState('');
+  const [overview, setOverview] = useState(null);
+  const [message, setMessage] = useState('');
+  const items = ['Admin Dashboard', 'Community Members', 'Flood Monitoring', 'Risk Predictions', 'Alert Management', 'Admin Profile'];
+  useEffect(() => {
+    fetch(`${API_BASE}/admin/overview`, { credentials: 'include' }).then(r => r.json()).then(setOverview).catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (section !== 'Community Members') return;
+    fetch(`${API_BASE}/admin/members?search=${encodeURIComponent(search)}`, { credentials: 'include' }).then(r => r.json()).then(d => setMembers(d.members || [])).catch(() => setMembers([]));
+  }, [section, search]);
+  async function setStatus(member, status) {
+    const response = await fetch(`${API_BASE}/admin/members/${member.id}/status`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }) });
+    setMessage(response.ok ? 'Member status updated.' : 'Could not update member status.');
+    if (response.ok) setMembers(rows => rows.map(row => row.id === member.id ? { ...row, status } : row));
+  }
+  const alerts = dashboard?.recentAlerts || [];
+  return <div class="portal-shell"><aside class="portal-sidebar"><strong>FloodWatch <small>ADMIN PORTAL</small></strong>{items.map(item => <button class={section === item ? 'selected' : ''} onClick={() => setSection(item)}>{item}</button>)}<button onClick={onLogout}>Log out</button></aside><main class="portal-main"><span class="eyebrow">SYSTEM ADMINISTRATION</span><h1>{section}</h1><p>Welcome, {user.name}. Monitoring data reflects records currently available in the system.</p>
+    {message && <p role="status">{message}</p>}
+    {section === 'Admin Dashboard' && <>
+      <section class="admin-welcome"><div><span class="eyebrow">SYSTEM OVERVIEW</span><h2>Good to see you, {user.name.split(' ')[0]}</h2><p>Current monitoring summary for the four Nairobi areas.</p></div><span class="admin-date">{new Date().toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long'})}</span></section>
+      <div class="portal-stats"><article><span class="admin-stat-label">Community members</span><b>{overview?.members ?? '—'}</b><small>Registered accounts</small></article><article><span class="admin-stat-label">Monitored areas</span><b>{overview?.locations ?? 4}</b><small>Active coverage</small></article><article><span class="admin-stat-label">Recorded alerts</span><b>{overview?.alerts ?? '—'}</b><small>High and critical events</small></article><article><span class="admin-stat-label">SMS accepted</span><b>{overview?.sms?.accepted ?? 0}</b><small>Provider accepted requests</small></article></div>
+      <div class="admin-dashboard-grid"><section class="portal-card admin-area-panel"><div class="admin-section-heading"><div><span class="eyebrow">LIVE OVERVIEW</span><h2>Area risk snapshot</h2></div><button onClick={() => setSection('Flood Monitoring')}>View monitoring</button></div><div class="admin-area-grid">{(dashboard?.areas || []).map(a => <article class="admin-area-card" key={a.id}><div><b>{a.name}</b><RiskBadge risk={a.riskLevel || 'UNKNOWN'} /></div><span>{a.riskPredictedAt ? `Last assessment ${new Date(a.riskPredictedAt).toLocaleString()}` : 'No saved assessment yet'}</span><strong>{a.rainfallLast24HoursMm == null ? 'Rainfall unavailable' : `${Number(a.rainfallLast24HoursMm).toFixed(1)} mm`} <small>past 24 hours</small></strong></article>)}</div></section>
+      <section class="portal-card admin-health-panel"><div class="admin-section-heading"><div><span class="eyebrow">SYSTEM STATUS</span><h2>Service health</h2></div></div>{[['Backend API',overview?.services?.api],['SQLite database',overview?.services?.database],['Prediction service',overview?.services?.prediction]].map(([label,value]) => <div class="admin-health-row"><span>{label}</span><b class={`health-${value==='ok'||value==='configured'?'good':'pending'}`}>{value || 'Checking'}</b></div>)}</section>
+      <section class="portal-card admin-alert-panel"><div class="admin-section-heading"><div><span class="eyebrow">LATEST EVENTS</span><h2>Recent flood alerts</h2></div><button onClick={() => setSection('Alert Management')}>View all</button></div>{alerts.length ? alerts.slice(0,5).map(a => <div class="admin-alert-row"><span class="admin-alert-dot"/><span><b>{a.areaName} · {a.riskLevel}</b><small>{a.title}</small></span><time>{a.timeLabel}</time></div>) : <div class="admin-no-alerts"><b>No high-risk alerts recorded</b><span>Latest area assessments are shown above. The system has not saved a High or Critical alert.</span></div>}</section>
+      <section class="portal-card admin-activity-panel"><div class="admin-section-heading"><div><span class="eyebrow">ADMINISTRATOR LOG</span><h2>Recent activity</h2></div></div>{overview?.activity?.length ? overview.activity.slice(0,5).map(a => <div class="admin-health-row"><span>{a.name || 'Administrator'} · {a.action.replaceAll('_',' ')}</span><small>{a.created_at}</small></div>) : <p>No administrator activity recorded yet.</p>}</section></div>
+    </>}
+    {section === 'Community Members' && <section class="portal-card"><label>Search members <input value={search} onInput={e => setSearch(e.currentTarget.value)} placeholder="Name or email" /></label>{members.map(m => <div class="member-row"><span><b>{m.name}</b><small>{m.email} · {m.phone_number || 'No phone'} · SMS {m.is_opted_in ? 'on' : 'off'}</small></span><button onClick={() => setStatus(m, m.status === 'active' ? 'inactive' : 'active')}>{m.status === 'active' ? 'Deactivate' : 'Activate'}</button></div>)}</section>}
+    {['Flood Monitoring','Risk Predictions'].includes(section) && <section class="portal-card">{(dashboard?.areas || []).map(a => <p><b>{a.name}</b> · {a.riskLevel} · prediction {a.riskPredictedAt || 'not recorded'} · rainfall {a.rainfallLast24HoursMm == null ? 'unavailable' : `${a.rainfallLast24HoursMm} mm`}</p>)}</section>}
+    {section === 'Admin Profile' && <section class="portal-card"><p>{user.name} · {user.email}</p><button onClick={onLogout}>Log out securely</button></section>}
+  </main></div>;
+}
+
 async function loadAreaWeather(payload, signal) {
   const results = await Promise.allSettled(payload.areas.map(async (area) => {
     const response = await fetch(`${API_BASE}/weather?area=${encodeURIComponent(area.name)}`, {
@@ -820,6 +881,8 @@ async function loadAreaWeather(payload, signal) {
     const rainfall = weather.rainfall || {};
     weatherById.set(area.id, {
       ...area,
+      weatherRetrievedAt: weather.retrievedAt || null,
+      latestWeatherTime: weather.latestWeatherTime || null,
       rainfallTodayMm: rainfall.sinceNairobiMidnightMm,
       rainfallLast6HoursMm: rainfall.last6HoursMm,
       rainfallLast24HoursMm: rainfall.last24HoursMm,
@@ -877,8 +940,8 @@ function AppContent() {  const [currentUser, setCurrentUser] = useState(null);
   const [requestState, setRequestState] = useState('loading');
   const [requestError, setRequestError] = useState('');
   const [dashboardRetry, setDashboardRetry] = useState(0);
-  const [lastUpdated, setLastUpdated] = useState(null);
-  const [refreshing, setRefreshing] = useState(false);
+  const [homePreview, setHomePreview] = useState(() => new URLSearchParams(window.location.search).get('home-preview') === '1');
+  const [contrastPreview, setContrastPreview] = useState(() => new URLSearchParams(window.location.search).get('contrast-preview') === '1');
   const dashboardDataRef = useRef(dashboardData);
   dashboardDataRef.current = dashboardData;
 
@@ -922,7 +985,6 @@ function AppContent() {  const [currentUser, setCurrentUser] = useState(null);
     async function loadDashboard() {
       try {
         if (!dashboardDataRef.current) setRequestState('loading');
-        else setRefreshing(true);
 
         const response = await fetch(API_URL, {
           signal: controller.signal,
@@ -955,8 +1017,6 @@ function AppContent() {  const [currentUser, setCurrentUser] = useState(null);
         const enrichedPayload = await loadAreaWeather(payload, controller.signal);
         if (!controller.signal.aborted) {
           setDashboardData(enrichedPayload);
-          setLastUpdated(new Date());
-          setRefreshing(false);
         }
       } catch (error) {
         if (error.name === 'AbortError') return;
@@ -969,7 +1029,6 @@ function AppContent() {  const [currentUser, setCurrentUser] = useState(null);
             : error.message
         );
 
-        setRefreshing(false);
         setRequestState(dashboardDataRef.current ? 'success' : 'error');
       }
     }
@@ -1003,10 +1062,24 @@ function AppContent() {  const [currentUser, setCurrentUser] = useState(null);
   // 4. Navigation helper.
   const navigate = (label) => {
     setActivePage(label);
-    if (label === 'Dashboard' && dashboardDataRef.current) {
+    if ((label === 'Dashboard' || label === 'Alerts') && dashboardDataRef.current) {
       setDashboardRetry((value) => value + 1);
     }
     setMobileMenuOpen(false);
+  };
+
+  const exitHomePreview = () => {
+    setHomePreview(false);
+    const previewUrl = new URL(window.location.href);
+    previewUrl.searchParams.delete('home-preview');
+    window.history.replaceState({}, '', previewUrl);
+  };
+
+  const exitContrastPreview = () => {
+    setContrastPreview(false);
+    const previewUrl = new URL(window.location.href);
+    previewUrl.searchParams.delete('contrast-preview');
+    window.history.replaceState({}, '', previewUrl);
   };
 
   // 5. Show a loading screen while checking the login session.
@@ -1030,9 +1103,11 @@ function AppContent() {  const [currentUser, setCurrentUser] = useState(null);
     );
   }
 
+  if (currentUser?.role === 'admin') return <AdminPortal user={currentUser} dashboard={dashboardData} onLogout={handleLogout} />;
+
   // 7. Main application layout.
   return (
-    <div class="app-shell">
+    <div class={`app-shell ${contrastPreview ? 'contrast-preview' : ''}`}>
       <aside class={`sidebar ${mobileMenuOpen ? 'sidebar-open' : ''}`}>
         <a
           class="brand"
@@ -1075,26 +1150,6 @@ function AppContent() {  const [currentUser, setCurrentUser] = useState(null);
         ))}
 
         <div class="sidebar-bottom">
-          <div class="data-status">
-            <span class="data-source-icon">
-              <Icon name="grid" size={13} />
-            </span>
-
-            <div>
-              <b>
-                {requestState === 'loading'
-                  ? 'Loading API data'
-                  : requestState === 'error'
-                    ? 'API unavailable'
-                    : 'Dashboard API ready'}
-              </b>
-
-              <small>
-                {dashboardData ? 'Dashboard response received' : 'Waiting for dashboard response'}
-              </small>
-            </div>
-          </div>
-
           <div class="user-profile">
             <span class="user-avatar">
               {(currentUser?.name || currentUser?.email || 'U')
@@ -1140,16 +1195,6 @@ function AppContent() {  const [currentUser, setCurrentUser] = useState(null);
           </div>
 
           <div class="topbar-actions">
-            <div class="status-label">
-              {requestState === 'loading' ? 'LOADING DATA' : requestState === 'error' ? 'API UNAVAILABLE' : 'DASHBOARD READY'}
-              <span />
-              {requestState === 'success'
-                ? 'FROM API'
-                : requestState === 'error'
-                  ? 'UNAVAILABLE'
-                  : 'CONNECTING'}
-            </div>
-
             <button
               class="top-icon-button notification-button"
               aria-label="View alerts"
@@ -1193,32 +1238,15 @@ function AppContent() {  const [currentUser, setCurrentUser] = useState(null);
         )}
 
         <main class="main-content">
-          {activePage === 'Dashboard' && (
-  <div class="page-heading">
-    <div>
-      <span class="eyebrow">
-        {'DASHBOARD OVERVIEW'}
-        <i class="heading-weather">
-          <Icon name="rain" size={13} /> NAIROBI
-        </i>
-      </span>
-
-      <h1>{`Welcome, ${(currentUser?.name || 'there').split(' ')[0]}`}</h1>
-
-      <p>Your Nairobi County flood monitoring overview.</p>
-    </div>
-
-    <button class="outline-button" onClick={() => setDashboardRetry((value) => value + 1)} disabled={refreshing || requestState === 'loading'}>
-      <Icon name="clock" size={15} /> {refreshing || requestState === 'loading' ? 'Updating readings…' : 'Refresh readings'}
-    </button>
-    {requestError && <span class="dashboard-refresh-error" role="status" title={requestError}>Refresh issue</span>}
-    {lastUpdated && <span class="dashboard-updated">Updated {lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>}
-  </div>
-)}
-
-          {activePage === 'Dashboard' && (
+          {contrastPreview && (
+            <div class="contrast-preview-notice" role="status">
+              <span>White and black contrast preview · your current theme is unchanged</span>
+              <button type="button" onClick={exitContrastPreview}>Exit preview</button>
+            </div>
+          )}
+          {activePage === 'Dashboard' && !homePreview && (
             <section class="dashboard-map-panel panel">
-              <div class="map-toolbar"><div><strong>Nairobi County</strong><span>Four monitored locations</span></div><span class="map-count">{dashboardData?.areas?.length || 4} locations</span></div>
+              <div class="map-toolbar"><div><strong>Nairobi County</strong><span>{automaticMonitoringLabel(dashboardData?.automaticMonitoring)}</span></div><span class="map-count">{dashboardData?.areas?.length || 4} locations</span></div>
               <RealRiskMap
                 areas={dashboardData?.areas || []}
                 onRunModel={(area) => {
@@ -1238,39 +1266,31 @@ function AppContent() {  const [currentUser, setCurrentUser] = useState(null);
           {requestState === 'error' && (
             <section class="panel prediction-panel" role="alert">
               <strong>Dashboard data could not be loaded.</strong>
-              <p class="prediction-note">{requestError}</p>
-              <button
-              class="outline-button"onClick={() => setDashboardRetry((value) => value + 1)}
-              >
-                Retry dashboard
-              </button>
+              <p class="prediction-note">{requestError} The app will retry automatically.</p>
             </section>
           )}
 
           {requestState === 'success' && dashboardData && (
-            <Page
-              data={dashboardData}
-              currentUser={currentUser}
-              onNavigate={navigate}
-              initialArea={predictionArea}
-            />
+            homePreview && activePage === 'Dashboard' ? (
+              <HomeMapPreview
+                areas={dashboardData.areas || []}
+                monitoringStatus={dashboardData.automaticMonitoring}
+                onRunModel={(area) => {
+                  setPredictionArea(area);
+                  navigate('V3 Risk Prediction');
+                }}
+                onExitPreview={exitHomePreview}
+              />
+            ) : (
+              <Page
+                data={dashboardData}
+                currentUser={currentUser}
+                onNavigate={navigate}
+                initialArea={predictionArea}
+              />
+            )
           )}
 
-          <footer class="page-footer">
-            <span>
-              FloodWatch <b>·</b> Community monitoring dashboard
-            </span>
-
-            <span>
-              Dashboard readings
-              <i />
-              {requestState === 'error'
-                ? 'API unavailable'
-                : requestState === 'loading'
-                  ? 'Waiting for API'
-                  : 'Received from API'}
-            </span>
-          </footer>
         </main>
 
         <nav class="mobile-bottom-nav" aria-label="Mobile navigation">

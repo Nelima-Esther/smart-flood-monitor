@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 
 const initialValues = {
   area: 'Kibera',
@@ -34,10 +34,10 @@ const fields = [
 ];
 
 const riskColors = {
-  Low: '#77797c',
-  Moderate: '#b28745',
+  Low: '#1688c7',
+  Moderate: '#b7791f',
   High: '#d64b32',
-  Critical: '#b81908',
+  Critical: '#b42318',
 };
 
 export default function FloodRiskV3Page({ initialArea = 'Kibera' }) {
@@ -49,6 +49,16 @@ export default function FloodRiskV3Page({ initialArea = 'Kibera' }) {
   const [weatherLoading, setWeatherLoading] = useState(false);
   const [weatherError, setWeatherError] = useState('');
   const [discharge, setDischarge] = useState(null);
+  const resultRef = useRef(null);
+
+  useEffect(() => {
+    if (!result || !resultRef.current) return;
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    resultRef.current.scrollIntoView({
+      behavior: reduceMotion ? 'auto' : 'smooth',
+      block: 'start',
+    });
+  }, [result]);
 
   useEffect(() => {
     if (initialArea && initialArea !== values.area) changeArea(initialArea);
@@ -145,6 +155,7 @@ async function fetchWeather() {
       soil_moisture: weatherData.weather?.soilMoisture0To7cm,
       temp_c: weatherData.weather?.temperatureC,
       humidity: weatherData.weather?.relativeHumidityPercent,
+      elevation_m: weatherData.location?.elevationM,
     };
 
     const dischargeValues = {
@@ -228,9 +239,9 @@ async function fetchWeather() {
 
       setResult(data);
     } catch (err) {
-      setError(
-        `${err.message}. Check that the Node.js backend is running and that Vite proxies /api requests to port 3000.`
-      );
+      setError(err instanceof TypeError
+        ? 'Could not reach the prediction API. Check that the Node.js backend is running and Vite proxies /api to port 3000.'
+        : err.message || 'The prediction request failed.');
     } finally {
       setLoading(false);
     }
@@ -458,7 +469,8 @@ async function fetchWeather() {
 
       {result && (
         <section
-          class="panel"
+          ref={resultRef}
+          class={`panel v3-result-panel risk-result-${String(result.riskCategory || 'unknown').toLowerCase()}`}
           style={{ padding: '24px', marginBottom: '20px' }}
         >
           <span class="eyebrow">MODEL RESPONSE</span>
@@ -469,6 +481,7 @@ async function fetchWeather() {
 
           {/* Improved risk category and data mode display */}
           <div
+            class="v3-result-summary"
             style={{
               display: 'flex',
               flexWrap: 'wrap',
@@ -477,11 +490,10 @@ async function fetchWeather() {
               margin: '24px 0',
               padding: '18px',
               borderRadius: '12px',
-              background: 'rgba(128, 128, 128, 0.08)',
             }}
           >
-            <div style={{ display: 'grid', gap: '8px', flex: '1 1 200px' }}>
-              <span
+            <div class="v3-result-risk-block" style={{ display: 'grid', gap: '8px', flex: '1 1 200px' }}>
+              <span class="v3-result-risk-label"
                 style={{
                   fontSize: '12px',
                   letterSpacing: '0.06em',
@@ -491,7 +503,7 @@ async function fetchWeather() {
                 PREDICTED RISK CATEGORY
               </span>
 
-              <span
+              <span class="v3-result-risk-badge"
                 style={{
                   background: riskColors[result.riskCategory] || '#555',
                   color: '#fff',
@@ -505,7 +517,7 @@ async function fetchWeather() {
                 {result.riskCategory || 'Category unavailable'} risk
               </span>
             </div>
-             <div
+             <div class="v3-result-source"
               style={{
                 display: 'grid',
                 gap: '8px',
@@ -518,12 +530,12 @@ async function fetchWeather() {
             </div>
           </div>
 
-          <h3>Model-class probabilities</h3>
+          <h3 class="v3-result-probability-heading">Model-class probabilities</h3>
 
           {Object.entries(result.probabilities || {}).map(
             ([label, probability]) => (
-              <div key={label} style={{ margin: '16px 0' }}>
-                <div
+              <div class="v3-probability-row" key={label} style={{ margin: '16px 0' }}>
+                <div class="v3-probability-heading-row"
                   style={{
                     display: 'flex',
                     justifyContent: 'space-between',
@@ -538,15 +550,12 @@ async function fetchWeather() {
                   </strong>
                 </div>
 
-                <div
+                <div class="v3-probability-track"
                   style={{
-                    height: '10px',
-                    borderRadius: '8px',
-                    background: '#343538',
                     overflow: 'hidden',
-                    }}
+                  }}
                 >
-                  <div
+                  <div class="v3-probability-fill"
                     style={{
                       width: `${Math.max(
                         0,
@@ -563,6 +572,47 @@ async function fetchWeather() {
             )
           )}
 
+          {result.notification && (
+            <div
+              class={`prediction-notification ${
+                result.notification.triggered && result.notification.smsSent > 0
+                  ? 'is-success'
+                  : result.notification.triggered && result.notification.smsFailed > 0
+                    ? 'is-error'
+                    : 'is-info'
+              }`}
+              role="status"
+              aria-live="polite"
+            >
+              <strong>
+                {result.notification.triggered
+                  ? result.notification.smsSent > 0
+                    ? 'Alert created and SMS sent'
+                    : 'Alert created; no SMS delivered'
+                  : result.notification.existingAlertId
+                    ? 'Recent alert already exists'
+                    : 'No alert triggered'}
+              </strong>
+              <span>
+                {result.notification.reason ||
+                  (result.notification.triggered
+                    ? result.notification.subscribersMatched === 0
+                      ? 'No active, opted-in subscribers are subscribed to this area.'
+                      : result.notification.smsFailed > 0
+                        ? `${result.notification.smsFailed} SMS delivery attempt(s) failed.`
+                        : `${result.notification.smsSent} SMS sent; ${result.notification.smsSkipped || 0} skipped.`
+                    : 'Only High and Critical predictions create alert records.')}
+              </span>
+              {result.notification.triggered && result.notification.smsSent === 0 &&
+                result.notification.subscribersMatched > 0 &&
+                result.notification.smsFailed === 0 && (
+                  <span>
+                    {result.notification.subscribersMatched} matching subscriber(s) found; check their notification status.
+                  </span>
+                )}
+            </div>
+          )}
+
           {result.thresholdNote && (
             <p
               class="prediction-note"
@@ -570,6 +620,18 @@ async function fetchWeather() {
               >
               <strong>Threshold note:</strong> {result.thresholdNote}
             </p>
+          )}
+
+          {Array.isArray(result.dischargeThresholds) && (
+            <div class="discharge-reference" aria-label="Model discharge reference values">
+              <strong>{result.area} discharge reference values</strong>
+              <div>
+                {result.dischargeThresholds.map((value, index) => (
+                  <span key={index}>Reference {index + 1}: {Number(value).toFixed(3)} m³/s</span>
+                ))}
+              </div>
+              <small>These values inform the model’s training labels. They are not stand-alone alert cutoffs or validated local flood-warning levels.</small>
+            </div>
           )}
 
           <p

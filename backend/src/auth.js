@@ -129,8 +129,8 @@ export async function register(req, res) {
     const passwordHash = await hashPassword(password);
 
     const result = database.prepare(`
-      INSERT INTO users (name, email, password_hash)
-      VALUES (?, ?, ?)
+      INSERT INTO users (name, email, password_hash, role)
+      VALUES (?, ?, ?, 'community_member')
     `).run(name.trim(), normalizedEmail, passwordHash);
 
     return res.status(201).json({
@@ -159,7 +159,7 @@ export async function login(req, res) {
     }
 
     const user = database.prepare(`
-      SELECT id, name, email, password_hash, role
+      SELECT id, name, email, password_hash, role, status
       FROM users
       WHERE email = ?
     `).get(email.trim().toLowerCase());
@@ -169,6 +169,7 @@ export async function login(req, res) {
         message: "Invalid email or password."
       });
     }
+    if (user.status !== 'active') return res.status(403).json({ message: 'This account is inactive. Contact an administrator.' });
 
     removeExpiredSessions();
 
@@ -214,6 +215,7 @@ export function requireAuth(req, res, next) {
       JOIN users ON users.id = sessions.user_id
       WHERE sessions.token_hash = ?
         AND sessions.expires_at > ?
+        AND users.status = 'active'
     `).get(hashToken(token), new Date().toISOString());
 
     if (!session) {
@@ -233,6 +235,28 @@ export function requireAuth(req, res, next) {
     return res.status(500).json({
       message: "Authentication failed."
     });
+  }
+}
+
+export function requireRole(...roles) {
+  return (req, res, next) => {
+    if (!req.user) return res.status(401).json({ message: 'Please log in to continue.' });
+    if (!roles.includes(req.user.role)) return res.status(403).json({ message: 'You do not have permission to perform this action.' });
+    next();
+  };
+}
+
+export async function setupInitialAdmin(req, res) {
+  const setupToken = process.env.ADMIN_SETUP_TOKEN;
+  if (!setupToken || req.get('x-admin-setup-token') !== setupToken) return res.status(404).json({ message: 'Initial admin setup is unavailable.' });
+  if (database.prepare("SELECT 1 FROM users WHERE role = 'admin' LIMIT 1").get()) return res.status(409).json({ message: 'An administrator already exists.' });
+  const { name, email, password } = req.body || {};
+  if (typeof name !== 'string' || !name.trim() || typeof email !== 'string' || !/^\S+@\S+\.\S+$/.test(email) || typeof password !== 'string' || password.length < 12) return res.status(400).json({ message: 'Provide name, valid email, and a password of at least 12 characters.' });
+  try {
+    const result = database.prepare("INSERT INTO users (name,email,password_hash,role) VALUES (?,?,?,'admin')").run(name.trim(), email.trim().toLowerCase(), await hashPassword(password));
+    return res.status(201).json({ message: 'Initial administrator created.', userId: result.lastInsertRowid });
+  } catch (error) {
+    return res.status(409).json({ message: 'Could not create administrator. The email may already be registered.' });
   }
 }
 

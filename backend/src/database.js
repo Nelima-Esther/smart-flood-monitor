@@ -112,4 +112,26 @@ CREATE TABLE IF NOT EXISTS weather_observations (
     ON notification_logs (status, created_at);
 `);
 
+// Additive migrations preserve existing accounts and monitoring records.
+const userColumns = new Set(database.prepare("PRAGMA table_info(users)").all().map((column) => column.name));
+if (!userColumns.has("status")) database.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'");
+if (!userColumns.has("updated_at")) {
+  // SQLite only permits constant defaults when adding a column to an existing table.
+  database.exec("ALTER TABLE users ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''");
+  database.exec("UPDATE users SET updated_at = COALESCE(created_at, CURRENT_TIMESTAMP) WHERE updated_at = ''");
+}
+database.exec("UPDATE users SET role='community_member' WHERE role='user'");
+const observationColumns = new Set(database.prepare("PRAGMA table_info(weather_observations)").all().map((column) => column.name));
+for (const [name, definition] of [["temperature_c", "REAL"], ["humidity_percent", "REAL"], ["soil_moisture", "REAL"], ["river_discharge_m3s", "REAL"], ["source", "TEXT"]]) {
+  if (!observationColumns.has(name)) database.exec(`ALTER TABLE weather_observations ADD COLUMN ${name} ${definition}`);
+}
+database.exec(`CREATE TABLE IF NOT EXISTS admin_activity (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER,
+  action TEXT NOT NULL,
+  details TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+); CREATE INDEX IF NOT EXISTS idx_admin_activity_created ON admin_activity(created_at);`);
+
 export default database;

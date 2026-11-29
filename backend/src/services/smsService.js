@@ -26,9 +26,22 @@ function normalizeKenyanPhoneNumber(phoneNumber) {
 export async function sendSms({ to, message }) {
   const username = process.env.AT_USERNAME?.trim();
   const apiKey = process.env.AT_API_KEY?.trim();
+  const configuredEnvironment = (process.env.AT_ENVIRONMENT || 'sandbox').trim().toLowerCase();
+  const environment = configuredEnvironment === 'live' ? 'production' : configuredEnvironment;
+  const senderId = process.env.AT_SENDER_ID?.trim();
 
   if (!username || !apiKey) {
     throw new Error('Africa\'s Talking credentials are not configured.');
+  }
+
+  if (!['sandbox', 'production'].includes(environment)) {
+    throw new Error("AT_ENVIRONMENT must be 'sandbox', 'production', or 'live'.");
+  }
+  if (environment === 'sandbox' && username.toLowerCase() !== 'sandbox') {
+    throw new Error("Sandbox mode requires AT_USERNAME=sandbox and a key generated in the Sandbox dashboard.");
+  }
+  if (environment === 'production' && username.toLowerCase() === 'sandbox') {
+    throw new Error('Production mode requires your live Africa\'s Talking application username, not sandbox.');
   }
 
   if (!message || typeof message !== 'string') {
@@ -45,5 +58,6 @@ export async function sendSms({ to, message }) {
   return client.SMS.send({
     to: [phoneNumber],
     message,
+    ...(senderId ? { senderId } : {}),
   });
 }

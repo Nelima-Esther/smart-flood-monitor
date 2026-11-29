@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import cors from 'cors';
 import express from 'express';
+import { randomBytes } from 'node:crypto';
 import database from './database.js';
 import { sendSms } from './services/smsService.js';
 import {
@@ -9,9 +10,22 @@ import {
   requireAuth,
   getCurrentUser,
   logout,
+  requireRole,
+  setupInitialAdmin,
 } from './auth.js';
 
 const app = express();
+const monitorToken = randomBytes(32).toString('hex');
+function requirePredictionAccess(req, res, next) {
+  if (req.get('x-monitor-token') === monitorToken) {
+    req.systemMonitor = true;
+    return next();
+  }
+  return requireAuth(req, res, () => {
+    if (req.user.role === 'admin' || req.user.role === 'community_member') return next();
+    return res.status(403).json({ message: 'You do not have permission to request predictions.' });
+  });
+}
 const port = Number(process.env.PORT) || 3000;
 
 app.use(express.json());
@@ -20,10 +34,10 @@ app.use(cors({
   credentials: true,
 }));
 const monitoredAreas = [
-  { id: 'south-b', name: 'South B', zone: 'Industrial Area', latitude: -1.323, longitude: 36.833, riskLevel: 'UNKNOWN', rainfallLast12HoursMm: null, rainfallIntensityMmPerHour: null },
-  { id: 'nairobi-west', name: 'Nairobi West', zone: 'Madaraka', latitude: -1.316, longitude: 36.817, riskLevel: 'UNKNOWN', rainfallLast12HoursMm: null, rainfallIntensityMmPerHour: null },
-  { id: 'kibera', name: 'Kibera', zone: 'Laini Saba', latitude: -1.313, longitude: 36.787, riskLevel: 'UNKNOWN', rainfallLast12HoursMm: null, rainfallIntensityMmPerHour: null },
-  { id: 'mukuru', name: 'Mukuru', zone: 'Kwa Njenga', latitude: -1.316, longitude: 36.881, riskLevel: 'UNKNOWN', rainfallLast12HoursMm: null, rainfallIntensityMmPerHour: null },
+  { id: 'south-b', name: 'South B', zone: 'Industrial Area', latitude: -1.323, longitude: 36.833, runoffCoefficient: 0.6, riskLevel: 'UNKNOWN', rainfallLast12HoursMm: null, rainfallIntensityMmPerHour: null },
+  { id: 'nairobi-west', name: 'Nairobi West', zone: 'Madaraka', latitude: -1.316, longitude: 36.817, runoffCoefficient: 0.6, riskLevel: 'UNKNOWN', rainfallLast12HoursMm: null, rainfallIntensityMmPerHour: null },
+  { id: 'kibera', name: 'Kibera', zone: 'Laini Saba', latitude: -1.313, longitude: 36.787, runoffCoefficient: 0.6, riskLevel: 'UNKNOWN', rainfallLast12HoursMm: null, rainfallIntensityMmPerHour: null },
+  { id: 'mukuru', name: 'Mukuru', zone: 'Kwa Njenga', latitude: -1.316, longitude: 36.881, runoffCoefficient: 0.6, riskLevel: 'UNKNOWN', rainfallLast12HoursMm: null, rainfallIntensityMmPerHour: null },
 ];
 
 const emptyDashboard = {
@@ -40,6 +54,18 @@ const emptyDashboard = {
   recentAlerts: [],
 };
 
+const monitorIntervalMs = Number(process.env.AUTO_MONITOR_INTERVAL_MS) >= 15 * 60 * 1000
+  ? Number(process.env.AUTO_MONITOR_INTERVAL_MS)
+  : 60 * 60 * 1000;
+const automaticMonitoringStatus = {
+  intervalMinutes: Math.round(monitorIntervalMs / 60000),
+  lastStartedAt: null,
+  lastCompletedAt: null,
+  lastCycleStatus: 'starting',
+  areasChecked: 0,
+  areasFailed: 0,
+};
+
 app.get('/api/health', (_request, response) => {
   response.json({ status: 'ok', service: 'smart-flood-monitor-api' });
 });
@@ -48,7 +74,7 @@ app.get('/api/areas', (_request, response) => {
   response.json({ areas: monitoredAreas });
 });
 
-app.get('/api/dashboard', (_request, response) => {
+app.get('/api/dashboard', requireAuth, (_request, response) => {
   try {
     const predictionRows = database.prepare(`
       SELECT id, location_name, predicted_at, risk_level, probability
@@ -94,6 +120,7 @@ app.get('/api/dashboard', (_request, response) => {
       ...emptyDashboard,
       areas,
       recentAlerts,
+      automaticMonitoring: { ...automaticMonitoringStatus },
       summary: {
         ...emptyDashboard.summary,
         overallRiskLevel: latestPrediction?.risk_level || 'UNKNOWN',
@@ -111,7 +138,7 @@ app.get('/api/dashboard', (_request, response) => {
   }
 });
 
-app.post('/api/predict-risk', async (request, response) => {
+app.post('/api/predict-risk', requireAuth, requireRole('admin'), async (request, response) => {
   try {
     const mlServiceUrl = process.env.ML_SERVICE_URL;
 
@@ -153,7 +180,7 @@ app.post('/api/predict-risk', async (request, response) => {
 });
 
 
-app.post('/api/predict-risk-v3', async (request, response) => {
+app.post('/api/predict-risk-v3', requirePredictionAccess, async (request, response) => {
   try {
     const mlServiceUrl = process.env.ML_SERVICE_URL;
 
@@ -230,6 +257,19 @@ app.post('/api/predict-risk-v3', async (request, response) => {
       });
     }
 
+    // Community members may request a one-off prediction for information,
+    // but only admins and the internal monitor may write records or trigger alerts.
+    if (request.user?.role === 'community_member') {
+      return response.json({
+        ...result,
+        notification: {
+          triggered: false,
+          reason: 'Preview only: this community prediction was not saved and did not send SMS.',
+          smsSent: 0,
+        },
+      });
+    }
+
     // 3. Save every successful prediction.
     database.prepare(`
       INSERT INTO risk_predictions (
@@ -252,14 +292,14 @@ app.post('/api/predict-risk-v3', async (request, response) => {
         ...result,
         notification: {
           triggered: false,
-          reason: 'SMS notifications are reserved for High and Critical risks.',
+          reason: 'Alert records and SMS notifications are reserved for High and Critical risks.',
           smsSent: 0,
         },
       });
     }
 
-    // 5. Prevent duplicate alerts for the same area and risk
-    // category within the last 30 minutes.
+    // 5. Prevent repeat SMS alerts for an unchanged area and risk
+    // category during the six-hour monitoring window.
     const alertKey = `[V3:${riskCategory.toUpperCase()}]`;
 
     const existingAlert = database.prepare(`
@@ -267,7 +307,7 @@ app.post('/api/predict-risk-v3', async (request, response) => {
       FROM alert_records
       WHERE location_name = ?
         AND message LIKE ?
-        AND created_at >= datetime('now', '-30 minutes')
+        AND created_at >= datetime('now', '-6 hours')
       ORDER BY id DESC
       LIMIT 1
     `).get(areaName, `${alertKey}%`);
@@ -277,7 +317,7 @@ app.post('/api/predict-risk-v3', async (request, response) => {
         ...result,
         notification: {
           triggered: false,
-          reason: 'A matching alert was already created within the last 30 minutes.',
+          reason: 'A matching alert was already created within the last 6 hours.',
           smsSent: 0,
           existingAlertId: existingAlert.id,
         },
@@ -607,6 +647,7 @@ app.get('/api/weather', async (request, response) => {
       source: 'Open-Meteo Forecast API',
       location: {
         ...location,
+        elevationM: validNumber(weather.elevation),
         note: 'Approximate area-centre coordinates; not a local rain-gauge measurement.',
       },
       units: {
@@ -974,6 +1015,7 @@ app.post('/api/notifications/test', requireAuth, async (req, res) => {
       SELECT
         id,
         phone_number,
+        subscribed_areas,
         is_opted_in,
         is_active
       FROM notification_subscribers
@@ -986,9 +1028,9 @@ app.post('/api/notifications/test', requireAuth, async (req, res) => {
       });
     }
 
-    if (subscriber.is_opted_in !== 1 || subscriber.is_active !== 1) {
+    if (subscriber.is_active !== 1) {
       return res.status(400).json({
-        message: 'Enable SMS alerts before sending a test message.',
+        message: 'This account is inactive. Activate it before sending a test message.',
       });
     }
 
@@ -998,30 +1040,70 @@ app.post('/api/notifications/test', requireAuth, async (req, res) => {
       });
     }
 
+    let subscribedAreas = [];
+    try {
+      const parsedAreas = JSON.parse(subscriber.subscribed_areas || '[]');
+      if (Array.isArray(parsedAreas)) {
+        subscribedAreas = parsedAreas
+          .filter(area => typeof area === 'string' && area.trim())
+          .map(area => area.trim());
+      }
+    } catch {
+      // Keep the test SMS usable if an older or malformed settings row exists.
+    }
+
+    const selectedAreasText = subscribedAreas.length
+      ? `Monitored areas: ${subscribedAreas.join(', ')}.`
+      : 'No monitoring areas are selected yet.';
+
     const result = await sendSms({
       to: subscriber.phone_number,
-      message:
-        'FloodWatch Test: Your SMS notifications are configured. You will receive flood risk alerts for your selected Nairobi monitoring areas.',
+      message: `FloodWatch SMS. You will receive flood risk alerts for ${selectedAreasText}`,
     });
 
-    console.log('Africa\'s Talking test SMS response:', result);
+    const recipient = result?.SMSMessageData?.Recipients?.[0];
+    const statusCode = Number(recipient?.statusCode);
+    const accepted = [100, 101, 102].includes(statusCode) || recipient?.status?.toLowerCase() === 'success';
+    const providerStatus = recipient?.status || 'Unknown';
+    if (!accepted) {
+      return res.status(502).json({
+        message: `Africa's Talking did not confirm acceptance of the test SMS (status ${providerStatus}${Number.isFinite(statusCode) ? `, code ${statusCode}` : ''}).`,
+        providerStatus,
+        statusCode: Number.isFinite(statusCode) ? statusCode : null,
+        deliveryConfirmed: false,
+      });
+    }
 
     return res.json({
-      message: 'Test SMS request submitted to Africa\'s Talking.',
-      providerResponse: result,
+      message: statusCode === 101
+        ? 'Africa’s Talking handed the SMS to the mobile network. Final handset delivery is not yet confirmed.'
+        : statusCode === 102
+          ? 'Africa’s Talking accepted the SMS.'
+          : 'Africa’s Talking accepted the SMS for processing. Final handset delivery is not yet confirmed.',
+      providerStatus,
+      statusCode: Number.isFinite(statusCode) ? statusCode : null,
+      providerMessageId: recipient?.messageId || null,
+      deliveryConfirmed: false,
     });
 
   } catch (error) {
-    console.error('Test SMS failed:', error);
+    const providerStatus = error.response?.status;
+    const providerMessage = error.response?.data;
+    console.error('Test SMS failed:', providerStatus ? `provider HTTP ${providerStatus}` : error.message);
 
-    return res.status(500).json({
-      message: error.message || 'Unable to send test SMS.',
+    return res.status(providerStatus === 401 ? 502 : 500).json({
+      message: providerStatus === 401
+        ? "Africa's Talking rejected the credentials. Check that the API key and username belong to the selected sandbox or production environment."
+        : error.message || 'Unable to send test SMS.',
+      providerStatus: providerStatus || null,
+      providerMessage: typeof providerMessage === 'string' ? providerMessage : undefined,
     });
   }
 });
 // AUTHENTICATION ROUTES
 
 app.post('/api/auth/register', register);
+app.post('/api/auth/setup-admin', setupInitialAdmin);
 
 app.post('/api/auth/login', login);
 
@@ -1029,6 +1111,156 @@ app.get('/api/auth/me', requireAuth, getCurrentUser);
 
 app.post('/api/auth/logout', requireAuth, logout);
 
+app.get('/api/profile', requireAuth, (req, res) => {
+  const user = database.prepare('SELECT id,name,email,role,status,created_at,updated_at FROM users WHERE id=?').get(req.user.id);
+  res.json({ user });
+});
+app.put('/api/profile', requireAuth, (req, res) => {
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+  if (!name || name.length > 100) return res.status(400).json({ message: 'Enter a name of up to 100 characters.' });
+  database.prepare('UPDATE users SET name=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(name, req.user.id);
+  database.prepare("INSERT INTO admin_activity(user_id,action,details) VALUES(?,?,?)").run(req.user.id, 'profile_updated', 'Profile name updated');
+  res.json({ user: database.prepare('SELECT id,name,email,role,status,created_at,updated_at FROM users WHERE id=?').get(req.user.id) });
+});
+
+app.get('/api/admin/overview', requireAuth, requireRole('admin'), (_req, res) => {
+  const userCount = database.prepare("SELECT count(*) n FROM users WHERE role='community_member'").get().n;
+  const alertCount = database.prepare('SELECT count(*) n FROM alert_records').get().n;
+  const sms = database.prepare("SELECT count(*) total, sum(CASE WHEN status='accepted' OR status='sent' THEN 1 ELSE 0 END) accepted, sum(CASE WHEN status='failed' THEN 1 ELSE 0 END) failed FROM notification_logs").get();
+  const activity = database.prepare('SELECT a.id,a.action,a.details,a.created_at,u.name FROM admin_activity a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 20').all();
+  res.json({ members: userCount, locations: monitoredAreas.length, alerts: alertCount, sms, activity, services: { api: 'ok', database: database.open ? 'ok' : 'error', prediction: process.env.ML_SERVICE_URL ? 'configured' : 'not_configured', sms: { environment: process.env.AT_ENVIRONMENT || 'sandbox', configured: Boolean(process.env.AT_USERNAME && process.env.AT_API_KEY && process.env.AT_API_KEY !== 'your_sandbox_api_key'), senderConfigured: Boolean(process.env.AT_SENDER_ID) } } });
+});
+app.get('/api/admin/members', requireAuth, requireRole('admin'), (req, res) => {
+  const search = String(req.query.search || '').trim();
+  const members = database.prepare(`SELECT u.id,u.name,u.email,u.status,u.created_at,n.phone_number,n.is_opted_in,n.subscribed_areas FROM users u LEFT JOIN notification_subscribers n ON n.user_id=u.id WHERE u.role='community_member' AND (?='' OR u.name LIKE ? OR u.email LIKE ?) ORDER BY u.created_at DESC`).all(search, `%${search}%`, `%${search}%`);
+  res.json({ members });
+});
+app.patch('/api/admin/members/:id/status', requireAuth, requireRole('admin'), (req, res) => {
+  const status = req.body?.status;
+  if (!['active','inactive'].includes(status)) return res.status(400).json({ message: 'Status must be active or inactive.' });
+  const result = database.prepare("UPDATE users SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND role='community_member'").run(status, Number(req.params.id));
+  if (!result.changes) return res.status(404).json({ message: 'Community member not found.' });
+  database.prepare('INSERT INTO admin_activity(user_id,action,details) VALUES(?,?,?)').run(req.user.id, 'member_status_changed', `Member ${req.params.id} set ${status}`);
+  res.json({ message: 'Member status updated.' });
+});
+app.get('/api/admin/notifications/logs', requireAuth, requireRole('admin'), (_req, res) => {
+  const logs = database.prepare(`SELECT l.id,l.alert_id,l.status,l.provider_message_id,l.error_message,l.attempted_at,l.delivered_at,s.phone_number,a.location_name,a.message FROM notification_logs l JOIN notification_subscribers s ON s.id=l.subscriber_id JOIN alert_records a ON a.id=l.alert_id ORDER BY l.id DESC LIMIT 200`).all();
+  res.json({ logs });
+});
+
+let automaticMonitorRunning = false;
+
+async function readInternalJson(path) {
+  const result = await fetch(`http://127.0.0.1:${port}${path}`, {
+    signal: AbortSignal.timeout(70000),
+  });
+  const payload = await result.json();
+  if (!result.ok) {
+    throw new Error(payload.error || `${path} returned HTTP ${result.status}`);
+  }
+  return payload;
+}
+
+async function assessAreaAutomatically(area) {
+  const query = `?area=${encodeURIComponent(area.name)}`;
+  const [weather, discharge] = await Promise.all([
+    readInternalJson(`/api/weather${query}`),
+    readInternalJson(`/api/discharge${query}`),
+  ]);
+
+  if (!Number.isFinite(Number(discharge.dataAgeDays)) || Number(discharge.dataAgeDays) > 2) {
+    throw new Error(`GloFAS discharge data is ${discharge.dataAgeDays} days old.`);
+  }
+
+  const weatherTime = Date.parse(weather.latestWeatherTime);
+  if (!Number.isFinite(weatherTime) || Date.now() - weatherTime > 12 * 60 * 60 * 1000) {
+    throw new Error('The latest weather-model timestamp is missing or more than 12 hours old.');
+  }
+
+  const rainfall = weather.rainfall || {};
+  const inputs = {
+    area: area.name,
+    rain_mm: rainfall.sinceNairobiMidnightMm,
+    rain_max_1h: rainfall.maximumHourlyPrecipitationLast24HoursMm,
+    rain_3d: rainfall.last3DaysMm,
+    rain_7d: rainfall.last7DaysMm,
+    rain_14d: rainfall.last14DaysMm,
+    soil_moisture: weather.weather?.soilMoisture0To7cm,
+    temp_c: weather.weather?.temperatureC,
+    humidity: weather.weather?.relativeHumidityPercent,
+    discharge_m3s: discharge.discharge_m3s,
+    discharge_change_1d: discharge.discharge_change_1d,
+    discharge_3d_mean: discharge.discharge_3d_mean,
+    elevation_m: weather.location?.elevationM,
+    // Retain the existing V3 form's default until a catchment-specific
+    // coefficient is configured from documented land-cover data.
+    runoff_coef: area.runoffCoefficient,
+  };
+
+  for (const [name, value] of Object.entries(inputs)) {
+    if (name !== 'area' && (typeof value !== 'number' || !Number.isFinite(value))) {
+      throw new Error(`Cannot assess ${area.name}: ${name} is unavailable.`);
+    }
+  }
+
+  const prediction = await fetch(`http://127.0.0.1:${port}/api/predict-risk-v3`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-monitor-token': monitorToken },
+    body: JSON.stringify(inputs),
+    signal: AbortSignal.timeout(70000),
+  });
+  const result = await prediction.json();
+  if (!prediction.ok) {
+    throw new Error(result.error || `Model prediction returned HTTP ${prediction.status}`);
+  }
+
+  console.log(`Automatic assessment: ${area.name} ${result.riskCategory} risk.`);
+  return result;
+}
+
+async function runAutomaticMonitoringCycle() {
+  if (automaticMonitorRunning) return;
+  if (!process.env.ML_SERVICE_URL) {
+    console.error('Automatic monitoring skipped: ML_SERVICE_URL is not configured.');
+    automaticMonitoringStatus.lastCompletedAt = new Date().toISOString();
+    automaticMonitoringStatus.lastCycleStatus = 'error';
+    automaticMonitoringStatus.areasChecked = 0;
+    automaticMonitoringStatus.areasFailed = monitoredAreas.length;
+    return;
+  }
+
+  automaticMonitorRunning = true;
+  automaticMonitoringStatus.lastStartedAt = new Date().toISOString();
+  console.log('Starting automatic model assessments for Nairobi monitored areas.');
+  try {
+    const results = await Promise.allSettled(
+      monitoredAreas.map((area) => assessAreaAutomatically(area))
+    );
+    const successfulAreas = results.filter((result) => result.status === 'fulfilled').length;
+    automaticMonitoringStatus.lastCompletedAt = new Date().toISOString();
+    automaticMonitoringStatus.areasChecked = successfulAreas;
+    automaticMonitoringStatus.areasFailed = results.length - successfulAreas;
+    automaticMonitoringStatus.lastCycleStatus = successfulAreas === results.length
+      ? 'ok'
+      : successfulAreas > 0
+        ? 'partial'
+        : 'error';
+    results.forEach((result, index) => {
+      if (result.status === 'rejected') {
+        console.error(
+          `Automatic assessment failed for ${monitoredAreas[index].name}:`,
+          result.reason?.message || result.reason
+        );
+      }
+    });
+  } finally {
+    automaticMonitorRunning = false;
+  }
+}
+
 app.listen(port, () => {
   console.log(`API listening on port ${port}`);
+  console.log(`Automatic monitoring interval: ${Math.round(monitorIntervalMs / 60000)} minutes.`);
+  setTimeout(runAutomaticMonitoringCycle, 15000);
+  setInterval(runAutomaticMonitoringCycle, monitorIntervalMs);
 });
